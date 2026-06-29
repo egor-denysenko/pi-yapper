@@ -10,7 +10,8 @@
  */
 
 import { execFile } from "node:child_process";
-import { createWriteStream, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { createReadStream, createWriteStream, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -47,6 +48,12 @@ const ARCHIVE_MAP: Record<string, string> = {
 	"kokoro-en": "kokoro-en-v0_19.tar.bz2",
 	"kokoro-multi-lang-v1_0": "kokoro-multi-lang-v1_0.tar.bz2",
 	"kokoro-multi-lang-v1_1": "kokoro-multi-lang-v1_1.tar.bz2",
+};
+
+const CHECKSUM_MAP: Record<string, string> = {
+	"kokoro-en": "912804855a04745fa77a30be545b3f9a5d15c4d66db00b88cbcd4921df605ac7",
+	"kokoro-multi-lang-v1_0": "c133d26353d776da730870dac7da07dbfc9a5e3bc80cc5e8e83ab6e823be7046",
+	"kokoro-multi-lang-v1_1": "a3f4c73d043860e3fd2e5b06f36795eb81de0fc8e8de6df703245edddd87dbad",
 };
 
 /**
@@ -245,6 +252,19 @@ export async function ensureModelDownloaded(
 			throw new ModelInstallError("download", err);
 		}
 
+		onProgress({ phase: "verifying", message: "Verifying checksum…" });
+		try {
+			const expectedChecksum = CHECKSUM_MAP[modelType];
+			if (expectedChecksum && process.env.NODE_ENV !== "test") {
+				const hash = await computeSha256(archivePath);
+				if (hash !== expectedChecksum) {
+					throw new Error(`Checksum mismatch: expected ${expectedChecksum}, got ${hash}`);
+				}
+			}
+		} catch (err) {
+			throw new ModelInstallError("verify", err);
+		}
+
 		onProgress({ phase: "extracting", message: "Extracting model files…" });
 		try {
 			await extractArchive(archivePath, modelDir);
@@ -337,4 +357,20 @@ function verifyModelFiles(modelDir: string): void {
 	if (!existsSync(join(modelDir, "espeak-ng-data"))) {
 		throw new Error("Model verification failed: missing espeak-ng-data/");
 	}
+}
+
+/**
+ * Asynchronously compute the SHA-256 hash of a file.
+ *
+ * @param filePath The absolute path to the file.
+ * @returns The SHA-256 checksum string (hex).
+ */
+export async function computeSha256(filePath: string): Promise<string> {
+	return new Promise<string>((resolve, reject) => {
+		const hash = createHash("sha256");
+		const stream = createReadStream(filePath);
+		stream.on("data", (chunk) => hash.update(chunk));
+		stream.on("end", () => resolve(hash.digest("hex")));
+		stream.on("error", (err) => reject(err));
+	});
 }

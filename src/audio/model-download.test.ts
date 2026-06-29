@@ -32,6 +32,7 @@ import { loadYapperConfig } from "../config/yapper-config.js";
 import {
 	ModelInstallError,
 	assertModelIntact,
+	computeSha256,
 	ensureModelDownloaded,
 	getModelDir,
 	getModelPaths,
@@ -248,6 +249,22 @@ describe("model-download", () => {
 			const dir = getModelsDir();
 			expect(dir).not.toContain("~/");
 			expect(dir).toContain("custom-models");
+		});
+	});
+
+	describe("computeSha256", () => {
+		it("correctly computes the SHA-256 hash of a file", async () => {
+			const { join } = await import("node:path");
+			const { homedir } = await import("node:os");
+			const tempFile = join(homedir(), "temp-sha-test.txt");
+			const { writeFileSync, rmSync } = await import("node:fs");
+			writeFileSync(tempFile, "hello", "utf-8");
+			try {
+				const hash = await computeSha256(tempFile);
+				expect(hash).toBe("2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824");
+			} finally {
+				rmSync(tempFile, { force: true });
+			}
 		});
 	});
 });
