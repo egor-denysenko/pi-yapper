@@ -1,0 +1,281 @@
+/**
+ * Tests for yap-command.ts.
+ *
+ * @module yap-command.test
+ */
+
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const mocks = vi.hoisted(() => {
+	const ensureModelDownloaded = vi.fn();
+	const isModelDownloaded = vi.fn(() => true);
+	const assertModelIntact = vi.fn();
+	const removeModelInstall = vi.fn();
+	const getModelPaths = vi.fn(() => ({
+		modelPath: "/m/model.onnx",
+		voicesPath: "/m/voices.bin",
+		tokensPath: "/m/tokens.txt",
+		dataDirPath: "/m/espeak-ng-data",
+	}));
+	class ModelInstallError extends Error {
+		constructor(public readonly stage: "download" | "extract" | "verify") {
+			super(`install failed: ${stage}`);
+			this.name = "ModelInstallError";
+		}
+	}
+
+	const ttsEngineRelease = vi.fn();
+	const ttsEngineSpeak = vi.fn(async () => ({
+		samples: new Float32Array([0.1, -0.1]),
+		sampleRate: 24000,
+	}));
+	const createTtsEngine = vi.fn(async () => ({
+		speak: ttsEngineSpeak,
+		release: ttsEngineRelease,
+	}));
+
+	const playPcm = vi.fn(async () => {});
+
+	const loadYapperConfig = vi.fn(() => ({
+		speakerId: 0,
+		speed: 1.0,
+	}));
+
+	return {
+		ensureModelDownloaded,
+		isModelDownloaded,
+		assertModelIntact,
+		removeModelInstall,
+		getModelPaths,
+		ModelInstallError,
+		ttsEngineRelease,
+		ttsEngineSpeak,
+		createTtsEngine,
+		playPcm,
+		loadYapperConfig,
+	};
+});
+
+// vi.mock calls must be ABOVE all imports in test files (vitest hoisting)
+vi.mock("../audio/model-download.js", () => ({
+	ensureModelDownloaded: mocks.ensureModelDownloaded,
+	isModelDownloaded: mocks.isModelDownloaded,
+	assertModelIntact: mocks.assertModelIntact,
+	removeModelInstall: mocks.removeModelInstall,
+	getModelPaths: mocks.getModelPaths,
+	ModelInstallError: mocks.ModelInstallError,
+}));
+
+vi.mock("../audio/tts-engine.js", () => ({
+	createTtsEngine: mocks.createTtsEngine,
+}));
+
+vi.mock("../audio/pcm-playback.js", () => ({
+	playPcm: mocks.playPcm,
+}));
+
+vi.mock("../config/yapper-config.js", () => ({
+	loadYapperConfig: mocks.loadYapperConfig,
+}));
+
+const {
+	ensureModelDownloaded,
+	isModelDownloaded,
+	assertModelIntact,
+	removeModelInstall,
+	getModelPaths,
+	ModelInstallError,
+	ttsEngineRelease,
+	ttsEngineSpeak,
+	createTtsEngine,
+	playPcm,
+	loadYapperConfig,
+} = mocks;
+
+import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import type { TtsModelPaths } from "../audio/model-download.js";
+import { YAP_COMMAND_NAME, registerYapCommand } from "./yap-command.js";
+
+// Helper to capture registerCommand registration
+type Handler = (args: string, ctx: ExtensionCommandContext) => Promise<void>;
+
+function captureHandler(): { handler: Handler; registerCommand: ReturnType<typeof vi.fn> } {
+	let handler: Handler | undefined;
+	const registerCommand = vi.fn((_n: string, spec: { handler: Handler }) => {
+		handler = spec.handler;
+	});
+	registerYapCommand({ registerCommand } as unknown as ExtensionAPI);
+	if (!handler) {
+		throw new Error("Handler not registered");
+	}
+	return { handler, registerCommand };
+}
+
+function makeCtx() {
+	const notify = vi.fn();
+	const setStatus = vi.fn();
+	const ctx = {
+		ui: {
+			notify,
+			setStatus,
+		},
+	};
+	return { ctx, notify, setStatus };
+}
+
+describe("yap-command", () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+		isModelDownloaded.mockReturnValue(true);
+	});
+
+	describe("YAP_COMMAND_NAME", () => {
+		it("should export 'yap'", () => {
+			expect(YAP_COMMAND_NAME).toBe("yap");
+		});
+	});
+
+	describe("registerYapCommand", () => {
+		it("should register command yap with description and handler", () => {
+			const { registerCommand } = captureHandler();
+			expect(registerCommand).toHaveBeenCalledOnce();
+			expect(registerCommand.mock.calls[0][0]).toBe("yap");
+			expect(registerCommand.mock.calls[0][1]).toHaveProperty("description");
+		});
+	});
+
+	describe("handleYapCommand - parameter validation", () => {
+		it("should notify error when text is empty", async () => {
+			const { handler } = captureHandler();
+			const { ctx, notify } = makeCtx();
+
+			await handler("   ", ctx);
+			expect(notify).toHaveBeenCalledWith("No text provided. Usage: /yap <text to speak>", "error");
+			expect(createTtsEngine).not.toHaveBeenCalled();
+		});
+	});
+
+	describe("handleYapCommand - model download checks", () => {
+		it("should skip download when model is already downloaded", async () => {
+			const { handler } = captureHandler();
+			const { ctx } = makeCtx();
+
+			await handler("hello", ctx);
+			expect(ensureModelDownloaded).not.toHaveBeenCalled();
+			expect(createTtsEngine).toHaveBeenCalled();
+		});
+
+		it("should download model when model is missing", async () => {
+			isModelDownloaded.mockReturnValue(false);
+			ensureModelDownloaded.mockImplementation(async (onProgress) => {
+				onProgress({ phase: "downloading", message: "Downloading..." });
+				return {} as unknown as TtsModelPaths;
+			});
+
+			const { handler } = captureHandler();
+			const { ctx, setStatus } = makeCtx();
+
+			await handler("hello", ctx);
+			expect(ensureModelDownloaded).toHaveBeenCalledOnce();
+			expect(setStatus).toHaveBeenCalledWith("yap", "Downloading...");
+			expect(createTtsEngine).toHaveBeenCalled();
+		});
+
+		it("should handle model download failure gracefully", async () => {
+			isModelDownloaded.mockReturnValue(false);
+			ensureModelDownloaded.mockRejectedValueOnce(new ModelInstallError("download"));
+
+			const { handler } = captureHandler();
+			const { ctx, notify } = makeCtx();
+
+			await handler("hello", ctx);
+			expect(notify).toHaveBeenCalledWith("Failed to download TTS model. Check your internet connection.", "error");
+			expect(createTtsEngine).not.toHaveBeenCalled();
+		});
+
+		it("should handle model extract failure gracefully", async () => {
+			isModelDownloaded.mockReturnValue(false);
+			ensureModelDownloaded.mockRejectedValueOnce(new ModelInstallError("extract"));
+
+			const { handler } = captureHandler();
+			const { ctx, notify } = makeCtx();
+
+			await handler("hello", ctx);
+			expect(notify).toHaveBeenCalledWith("Downloaded TTS model archive is corrupt. Please retry.", "error");
+		});
+
+		it("should handle model verification failure gracefully", async () => {
+			isModelDownloaded.mockReturnValue(false);
+			ensureModelDownloaded.mockRejectedValueOnce(new ModelInstallError("verify"));
+
+			const { handler } = captureHandler();
+			const { ctx, notify } = makeCtx();
+
+			await handler("hello", ctx);
+			expect(notify).toHaveBeenCalledWith("TTS model files are incomplete after download. Please retry.", "error");
+		});
+	});
+
+	describe("handleYapCommand - integrity checks", () => {
+		it("should wipe and notify when model files are not intact", async () => {
+			assertModelIntact.mockImplementationOnce(() => {
+				throw new Error("missing voices.bin");
+			});
+
+			const { handler } = captureHandler();
+			const { ctx, notify } = makeCtx();
+
+			await handler("hello", ctx);
+			expect(removeModelInstall).toHaveBeenCalledOnce();
+			expect(notify).toHaveBeenCalledWith(
+				"TTS model files were removed or corrupted. They will be redownloaded on next launch.",
+				"error",
+			);
+			expect(createTtsEngine).not.toHaveBeenCalled();
+		});
+	});
+
+	describe("handleYapCommand - speak and play", () => {
+		it("should speak text, play raw PCM, and release engine", async () => {
+			const { handler } = captureHandler();
+			const { ctx, setStatus } = makeCtx();
+
+			await handler("hello world", ctx);
+
+			expect(createTtsEngine).toHaveBeenCalledWith({
+				paths: getModelPaths(),
+				speakerId: 0,
+				speed: 1.0,
+			});
+			expect(ttsEngineSpeak).toHaveBeenCalledWith("hello world");
+			expect(playPcm).toHaveBeenCalledWith(new Float32Array([0.1, -0.1]), 24000);
+			expect(ttsEngineRelease).toHaveBeenCalledOnce();
+			expect(setStatus).toHaveBeenLastCalledWith("yap", undefined);
+		});
+
+		it("should handle playPcm failures gracefully", async () => {
+			playPcm.mockRejectedValueOnce(new Error("ALSA device busy"));
+
+			const { handler } = captureHandler();
+			const { ctx, notify, setStatus } = makeCtx();
+
+			await handler("hello", ctx);
+			expect(notify).toHaveBeenCalledWith(
+				"Audio playback failed. Check that an audio output device is available.",
+				"error",
+			);
+			expect(ttsEngineRelease).toHaveBeenCalledOnce();
+			expect(setStatus).toHaveBeenLastCalledWith("yap", undefined);
+		});
+
+		it("should notify if engine creation fails", async () => {
+			createTtsEngine.mockRejectedValueOnce(new Error("onnx init failed"));
+
+			const { handler } = captureHandler();
+			const { ctx, notify } = makeCtx();
+
+			await handler("hello", ctx);
+			expect(notify).toHaveBeenCalledWith("Failed to load TTS engine.", "error");
+		});
+	});
+});

@@ -1,0 +1,56 @@
+{
+	"name": "@juicesharp/pi-yapper",
+	"version": "0.1.0",
+	"private": false,
+	"description": "Pi extension — Text-to-speech via /yap. Local on-device TTS with sherpa-onnx Kokoro-82M.",
+	"keywords": ["pi-package", "pi-extension", "tts", "text-to-speech", "sherpa-onnx", "kokoro"],
+	"type": "module",
+	"license": "MIT",
+	"author": "juicesharp",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/juicesharp/pi-yapper.git"
+	},
+	"homepage": "https://github.com/juicesharp/pi-yapper#readme",
+	"bugs": {
+		"url": "https://github.com/juicesharp/pi-yapper/issues"
+	},
+	"publishConfig": {
+		"access": "public"
+	},
+	"main": "./index.ts",
+	"scripts": {
+		"test": "vitest run",
+		"test:watch": "vitest",
+		"check": "biome check . && tsc --noEmit",
+		"format": "biome format --write ."
+	},
+	"files": [
+		"index.ts",
+		"src/audio/model-download.ts",
+		"src/audio/tts-engine.ts",
+		"src/audio/sherpa-onnx-tts.d.ts",
+		"src/audio/pcm-playback.ts",
+		"src/command/yap-command.ts",
+		"src/config/yapper-config.ts",
+		"src/config/config-io.ts",
+		"README.md",
+		"CHANGELOG.md",
+		"LICENSE"
+	],
+	"pi": {
+		"extensions": ["./index.ts"]
+	},
+	"dependencies": {
+		"sherpa-onnx-node": "^1.13.0"
+	},
+	"devDependencies": {
+		"@biomejs/biome": "^1.9.0",
+		"@types/node": "^26.0.1",
+		"typescript": "^5.5.0",
+		"vitest": "^3.2.0"
+	},
+	"peerDependencies": {
+		"@earendil-works/pi-coding-agent": "*"
+	}
+}
