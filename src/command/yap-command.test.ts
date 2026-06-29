@@ -92,23 +92,33 @@ const {
 	loadYapperConfig,
 } = mocks;
 
-import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import type {
+	ExtensionAPI,
+	ExtensionCommandContext,
+	ExtensionContext,
+	SessionStartEvent,
+} from "@earendil-works/pi-coding-agent";
 import type { TtsModelPaths } from "../audio/model-download.js";
 import { YAP_COMMAND_NAME, registerYapCommand } from "./yap-command.js";
 
 // Helper to capture registerCommand registration
 type Handler = (args: string, ctx: ExtensionCommandContext) => Promise<void>;
 
-function captureHandler(): { handler: Handler; registerCommand: ReturnType<typeof vi.fn> } {
+function captureHandler(): {
+	handler: Handler;
+	registerCommand: ReturnType<typeof vi.fn>;
+	on: ReturnType<typeof vi.fn>;
+} {
 	let handler: Handler | undefined;
 	const registerCommand = vi.fn((_n: string, spec: { handler: Handler }) => {
 		handler = spec.handler;
 	});
-	registerYapCommand({ registerCommand } as unknown as ExtensionAPI);
+	const on = vi.fn();
+	registerYapCommand({ registerCommand, on } as unknown as ExtensionAPI);
 	if (!handler) {
 		throw new Error("Handler not registered");
 	}
-	return { handler, registerCommand };
+	return { handler, registerCommand, on };
 }
 
 function makeCtx() {
@@ -276,6 +286,62 @@ describe("yap-command", () => {
 
 			await handler("hello", ctx);
 			expect(notify).toHaveBeenCalledWith("Failed to load TTS engine.", "error");
+		});
+	});
+
+	describe("session_start startup download hook", () => {
+		let sessionStartHandler: (event: SessionStartEvent, ctx: ExtensionContext) => Promise<void>;
+
+		beforeEach(() => {
+			const { on } = captureHandler();
+			const call = on.mock.calls.find((args) => args[0] === "session_start");
+			expect(call).toBeDefined();
+			sessionStartHandler = call[1];
+		});
+
+		it("should skip download if reason is not startup or reload", async () => {
+			isModelDownloaded.mockReturnValue(false);
+			const { ctx } = makeCtx();
+			await sessionStartHandler({ reason: "new" }, ctx);
+			expect(ensureModelDownloaded).not.toHaveBeenCalled();
+		});
+
+		it("should skip download if model is already downloaded", async () => {
+			isModelDownloaded.mockReturnValue(true);
+			const { ctx } = makeCtx();
+			await sessionStartHandler({ reason: "startup" }, ctx);
+			expect(ensureModelDownloaded).not.toHaveBeenCalled();
+		});
+
+		it("should trigger download with progress bar if model is missing", async () => {
+			isModelDownloaded.mockReturnValue(false);
+			ensureModelDownloaded.mockImplementation(async (onProgress) => {
+				onProgress({ phase: "downloading", percent: 50, bytesReceived: 50, totalBytes: 100 });
+				onProgress({ phase: "downloading", percent: undefined, bytesReceived: 2000000 });
+				onProgress({ phase: "extracting", message: "Extracting..." });
+				return {} as unknown as TtsModelPaths;
+			});
+
+			const { ctx, setStatus } = makeCtx();
+			await sessionStartHandler({ reason: "startup" }, ctx);
+
+			expect(ensureModelDownloaded).toHaveBeenCalledOnce();
+			expect(setStatus).toHaveBeenCalledWith("yap", "Downloading Kokoro TTS model…");
+			expect(setStatus).toHaveBeenCalledWith("yap", "Downloading Kokoro model: [████████░░░░░░░] 50%");
+			expect(setStatus).toHaveBeenCalledWith("yap", "Downloading Kokoro model: 1.9 MB");
+			expect(setStatus).toHaveBeenCalledWith("yap", "Extracting...");
+			expect(setStatus).toHaveBeenLastCalledWith("yap", undefined);
+		});
+
+		it("should notify error on failure", async () => {
+			isModelDownloaded.mockReturnValue(false);
+			ensureModelDownloaded.mockRejectedValueOnce(new Error("Net error"));
+
+			const { ctx, notify, setStatus } = makeCtx();
+			await sessionStartHandler({ reason: "startup" }, ctx);
+
+			expect(notify).toHaveBeenCalledWith("Failed to download Kokoro TTS model at startup.", "error");
+			expect(setStatus).toHaveBeenLastCalledWith("yap", undefined);
 		});
 	});
 });

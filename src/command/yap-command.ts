@@ -32,6 +32,39 @@ export function registerYapCommand(pi: ExtensionAPI): void {
 		description: "Speak text aloud — local TTS, no cloud",
 		handler: (args: string, ctx: ExtensionCommandContext) => handleYapCommand(args, ctx),
 	});
+
+	pi.on("session_start", async (event, ctx) => {
+		if (event.reason === "startup" || event.reason === "reload") {
+			if (!isModelDownloaded()) {
+				try {
+					ctx.ui.setStatus(YAP_COMMAND_NAME, "Downloading Kokoro TTS model…");
+					await ensureModelDownloaded((p) => {
+						if (p.phase === "downloading") {
+							const percent = p.percent;
+							let progressText = "";
+							if (percent === undefined) {
+								const mb = p.bytesReceived ? (p.bytesReceived / 1024 / 1024).toFixed(1) : "0.0";
+								progressText = `Downloading Kokoro model: ${mb} MB`;
+							} else {
+								const width = 15;
+								const completed = Math.round((percent / 100) * width);
+								const remaining = width - completed;
+								const bar = "█".repeat(completed) + "░".repeat(remaining);
+								progressText = `Downloading Kokoro model: [${bar}] ${percent}%`;
+							}
+							ctx.ui.setStatus(YAP_COMMAND_NAME, progressText);
+						} else {
+							ctx.ui.setStatus(YAP_COMMAND_NAME, p.message);
+						}
+					});
+				} catch {
+					ctx.ui.notify("Failed to download Kokoro TTS model at startup.", "error");
+				} finally {
+					ctx.ui.setStatus(YAP_COMMAND_NAME, undefined);
+				}
+			}
+		}
+	});
 }
 
 /**
