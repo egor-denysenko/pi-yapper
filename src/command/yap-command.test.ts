@@ -99,7 +99,7 @@ import type {
 	SessionStartEvent,
 } from "@earendil-works/pi-coding-agent";
 import type { TtsModelPaths } from "../audio/model-download.js";
-import { YAP_COMMAND_NAME, registerYapCommand } from "./yap-command.js";
+import { YAP_COMMAND_NAME, registerYapCommand, splitIntoSentences } from "./yap-command.js";
 
 // Helper to capture registerCommand registration
 type Handler = (args: string, ctx: ExtensionCommandContext) => Promise<void>;
@@ -258,7 +258,7 @@ describe("yap-command", () => {
 				speed: 1.0,
 			});
 			expect(ttsEngineSpeak).toHaveBeenCalledWith("hello world");
-			expect(playPcm).toHaveBeenCalledWith(new Float32Array([0.1, -0.1]), 24000);
+			expect(playPcm).toHaveBeenCalledWith(new Float32Array([0.1, -0.1]), 24000, undefined);
 			expect(ttsEngineRelease).toHaveBeenCalledOnce();
 			expect(setStatus).toHaveBeenLastCalledWith("yap", undefined);
 		});
@@ -286,6 +286,27 @@ describe("yap-command", () => {
 
 			await handler("hello", ctx);
 			expect(notify).toHaveBeenCalledWith("Failed to load TTS engine.", "error");
+		});
+
+		it("should speak multiple sentences sequentially and handle abort signals", async () => {
+			const { handler } = captureHandler();
+			const abortController = new AbortController();
+			const ctx = {
+				ui: { notify: vi.fn(), setStatus: vi.fn() },
+				signal: abortController.signal,
+			};
+
+			// We will abort during the second sentence by having playPcm trigger the abort
+			playPcm.mockImplementationOnce(async () => {}); // First sentence completes
+			playPcm.mockImplementationOnce(async () => {
+				abortController.abort(); // Second sentence triggers abort
+			});
+
+			await handler("Sentence one. Sentence two. Sentence three.", ctx as unknown as ExtensionCommandContext);
+
+			expect(ttsEngineSpeak).toHaveBeenCalledWith("Sentence one.");
+			expect(ttsEngineSpeak).toHaveBeenCalledWith("Sentence two.");
+			expect(ttsEngineSpeak).not.toHaveBeenCalledWith("Sentence three.");
 		});
 	});
 
@@ -342,6 +363,31 @@ describe("yap-command", () => {
 
 			expect(notify).toHaveBeenCalledWith("Failed to download Kokoro TTS model at startup.", "error");
 			expect(setStatus).toHaveBeenLastCalledWith("yap", undefined);
+		});
+	});
+
+	describe("splitIntoSentences utility", () => {
+		it("splits standard text by sentence endings", () => {
+			const result = splitIntoSentences("Hello! How are you today? I am doing great.");
+			expect(result).toEqual(["Hello!", "How are you today?", "I am doing great."]);
+		});
+
+		it("handles segments with no ending punctuation", () => {
+			const result = splitIntoSentences("Hello. How are you");
+			expect(result).toEqual(["Hello.", "How are you"]);
+		});
+
+		it("handles multiple newlines and spaces", () => {
+			const result = splitIntoSentences("Hello\n\nWorld");
+			expect(result).toEqual(["Hello", "World"]);
+		});
+
+		it("splits sentences exceeding 200 characters", () => {
+			const longText = `${"a ".repeat(101)}, ${"b ".repeat(101)}`; // ~400 chars total
+			const result = splitIntoSentences(longText);
+			expect(result.length).toBeGreaterThan(1);
+			expect(result.some((s) => s.includes("a"))).toBe(true);
+			expect(result.some((s) => s.includes("b"))).toBe(true);
 		});
 	});
 });

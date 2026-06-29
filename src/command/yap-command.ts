@@ -119,11 +119,17 @@ async function handleYapCommand(text: string, ctx: ExtensionCommandContext): Pro
 		return;
 	}
 
-	// ── 4. Synthesize & play ───────────────────────────────────────────────
+	// ── 4. Synthesize & play sentence-by-sentence ──────────────────────────
 	try {
+		const sentences = splitIntoSentences(textToSpeak);
 		ctx.ui.setStatus(YAP_COMMAND_NAME, "Speaking…");
-		const audio = await engine.speak(textToSpeak);
-		await playPcm(audio.samples, audio.sampleRate);
+		for (const sentence of sentences) {
+			if (ctx.signal?.aborted) {
+				break;
+			}
+			const audio = await engine.speak(sentence);
+			await playPcm(audio.samples, audio.sampleRate, ctx.signal);
+		}
 	} catch {
 		ctx.ui.notify("Audio playback failed. Check that an audio output device is available.", "error");
 	} finally {
@@ -149,4 +155,123 @@ function downloadErrorMessage(stage: string): string {
 		default:
 			return "Failed to load TTS engine.";
 	}
+}
+
+/**
+ * Splits a text into smaller segments/sentences to avoid blocking the event loop
+ * and allow progressive speech playback.
+ *
+ * @param text The input text to split.
+ * @returns An array of sentence strings.
+ */
+export function splitIntoSentences(text: string): string[] {
+	// Split by sentence-ending punctuation (., !, ?, ;, and newlines)
+	const segments = text.split(/([.!?;\n]+)/);
+	const results: string[] = [];
+	let current = "";
+
+	for (const seg of segments) {
+		if (!seg) continue;
+
+		if (seg.match(/^[.!?;\n]+$/)) {
+			current += seg;
+			if (current.trim()) {
+				results.push(current.trim());
+			}
+			current = "";
+		} else {
+			if (current) {
+				results.push(current.trim());
+				current = "";
+			}
+			current = seg;
+		}
+	}
+	if (current.trim()) {
+		results.push(current.trim());
+	}
+
+	const finalResults: string[] = [];
+	for (const sentence of results) {
+		if (sentence.length > 200) {
+			finalResults.push(...splitLongSentence(sentence, 200));
+		} else {
+			finalResults.push(sentence);
+		}
+	}
+
+	return finalResults.filter((s) => s.length > 0);
+}
+
+/**
+ * Splits a long sentence segment at punctuation boundaries (commas, colons).
+ *
+ * @param text The long sentence segment.
+ * @param maxLength Maximum characters per split.
+ * @returns Sub-sentence chunks.
+ */
+function splitLongSentence(text: string, maxLength: number): string[] {
+	const parts = text.split(/([,，:]+)/);
+	const results: string[] = [];
+	let current = "";
+
+	for (const part of parts) {
+		if (!part) continue;
+
+		if (part.match(/^[,，:]+$/)) {
+			current += part;
+			if (current.length > maxLength) {
+				results.push(...splitByWords(current, maxLength));
+			} else {
+				results.push(current);
+			}
+			current = "";
+		} else {
+			if (current) {
+				if (current.length > maxLength) {
+					results.push(...splitByWords(current, maxLength));
+				} else {
+					results.push(current);
+				}
+				current = "";
+			}
+			current = part;
+		}
+	}
+	if (current) {
+		if (current.length > maxLength) {
+			results.push(...splitByWords(current, maxLength));
+		} else {
+			results.push(current);
+		}
+	}
+	return results;
+}
+
+/**
+ * Splits a word string at space boundaries into chunks less than maxLength.
+ *
+ * @param text Word string.
+ * @param maxLength Maximum characters per chunk.
+ * @returns Word chunks.
+ */
+function splitByWords(text: string, maxLength: number): string[] {
+	const words = text.split(/\s+/);
+	const chunks: string[] = [];
+	let currentChunk = "";
+
+	for (const word of words) {
+		if (`${currentChunk} ${word}`.trim().length > maxLength) {
+			if (currentChunk.trim()) {
+				chunks.push(currentChunk.trim());
+			}
+			currentChunk = word;
+		} else {
+			currentChunk = currentChunk ? `${currentChunk} ${word}` : word;
+		}
+	}
+	if (currentChunk.trim()) {
+		chunks.push(currentChunk.trim());
+	}
+	return chunks;
 }
