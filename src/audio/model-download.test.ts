@@ -35,6 +35,7 @@ import {
 	ensureModelDownloaded,
 	getModelDir,
 	getModelPaths,
+	getModelsDir,
 	isModelDownloaded,
 	removeModelInstall,
 } from "./model-download.js";
@@ -226,6 +227,27 @@ describe("model-download", () => {
 		it("does not throw when all required files exist", () => {
 			mockedExistsSync.mockReturnValue(true);
 			expect(() => assertModelIntact()).not.toThrow();
+		});
+	});
+
+	describe("getModelsDir", () => {
+		it("returns default ~/.pi/models when no config is set", () => {
+			mockedLoadYapperConfig.mockReturnValue({});
+			const dir = getModelsDir();
+			expect(dir).toContain(".pi/models");
+		});
+
+		it("returns custom modelsDir when absolute path config is set", () => {
+			mockedLoadYapperConfig.mockReturnValue({ modelsDir: "/tmp/custom-models" });
+			const dir = getModelsDir();
+			expect(dir).toBe("/tmp/custom-models");
+		});
+
+		it("expands tilde paths for custom modelsDir", () => {
+			mockedLoadYapperConfig.mockReturnValue({ modelsDir: "~/custom-models" });
+			const dir = getModelsDir();
+			expect(dir).not.toContain("~/");
+			expect(dir).toContain("custom-models");
 		});
 	});
 });

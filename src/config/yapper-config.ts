@@ -18,6 +18,8 @@ export interface YapperConfig {
 	readonly speakerId?: number;
 	/** Playback speed multiplier. Default: 1.0 */
 	readonly speed?: number;
+	/** Custom models storage directory. */
+	readonly modelsDir?: string;
 }
 
 /**

@@ -36,7 +36,7 @@ vi.mock("node:child_process", () => {
 	};
 });
 
-import { float32ToInt16, playPcm } from "./pcm-playback.js";
+import { float32ToInt16, playPcm, stopPlayback } from "./pcm-playback.js";
 
 describe("pcm-playback", () => {
 	describe("float32ToInt16", () => {
@@ -109,6 +109,17 @@ describe("pcm-playback", () => {
 			process.nextTick(() => controller.abort());
 
 			await playPcm(samples, 24000, controller.signal);
+
+			expect(fakeProc.kill).toHaveBeenCalled();
+		});
+
+		it("should kill active process when stopPlayback is called", async () => {
+			const samples = new Float32Array([0]);
+			const playPromise = playPcm(samples, 24000);
+
+			stopPlayback();
+
+			await playPromise;
 
 			expect(fakeProc.kill).toHaveBeenCalled();
 		});

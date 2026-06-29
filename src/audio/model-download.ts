@@ -13,16 +13,30 @@ import { execFile } from "node:child_process";
 import { createWriteStream, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { Readable, Transform } from "node:stream";
-import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
 import { loadYapperConfig } from "../config/yapper-config.js";
 
 const execFileAsync = promisify(execFile);
 
 // ── Paths ────────────────────────────────────────────────────────────────────
-export const MODELS_DIR = join(homedir(), ".pi", "models");
 export const SENTINEL_FILE = ".download-complete";
+
+/**
+ * Resolve the models root directory, supporting custom path configurations (with tilde expansions).
+ *
+ * @returns The resolved models directory path.
+ */
+export function getModelsDir(): string {
+	const config = loadYapperConfig();
+	const dir = config.modelsDir;
+	if (!dir) {
+		return join(homedir(), ".pi", "models");
+	}
+	if (dir.startsWith("~/")) {
+		return join(homedir(), dir.slice(2));
+	}
+	return dir;
+}
 
 const MODEL_RELEASE_TAG = "tts-models";
 const TAR_BIN = "tar";
@@ -61,7 +75,7 @@ function getTtsModelType(): string {
  * @returns The absolute path to the directory.
  */
 export function getModelDir(modelType: string): string {
-	return join(MODELS_DIR, modelType);
+	return join(getModelsDir(), modelType);
 }
 
 /**
@@ -273,18 +287,32 @@ async function downloadArchive(
 	}
 
 	const totalBytes = parsePositiveInt(response.headers.get("content-length"));
+	const out = createWriteStream(destPath);
+	const reader = response.body.getReader();
 
 	let bytesReceived = 0;
-	const tap = new Transform({
-		transform(chunk: Buffer, _enc, cb) {
-			bytesReceived += chunk.length;
-			onStats?.({ bytesReceived, totalBytes });
-			cb(null, chunk);
-		},
-	});
 
-	const out = createWriteStream(destPath);
-	await pipeline(Readable.fromWeb(response.body as never), tap, out, { signal });
+	try {
+		while (true) {
+			if (signal?.aborted) {
+				throw new Error("Download aborted");
+			}
+			const { done, value } = await reader.read();
+			if (done) {
+				break;
+			}
+			if (value) {
+				bytesReceived += value.length;
+				const writeCompleted = out.write(value);
+				if (!writeCompleted) {
+					await new Promise<void>((resolve) => out.once("drain", resolve));
+				}
+				onStats?.({ bytesReceived, totalBytes });
+			}
+		}
+	} finally {
+		await new Promise<void>((resolve) => out.end(resolve));
+	}
 }
 
 const DECIMAL_RADIX = 10;

@@ -16,7 +16,7 @@ import {
 	isModelDownloaded,
 	removeModelInstall,
 } from "../audio/model-download.js";
-import { playPcm } from "../audio/pcm-playback.js";
+import { playPcm, stopPlayback } from "../audio/pcm-playback.js";
 import { type TtsEngine, createTtsEngine } from "../audio/tts-engine.js";
 import { loadYapperConfig } from "../config/yapper-config.js";
 
@@ -27,6 +27,8 @@ export const YAP_COMMAND_NAME = "yap";
  *
  * @param pi The Pi extension API surface.
  */
+let exitListenersRegistered = false;
+
 export function registerYapCommand(pi: ExtensionAPI): void {
 	pi.registerCommand(YAP_COMMAND_NAME, {
 		description: "Speak text aloud — local TTS, no cloud",
@@ -65,6 +67,17 @@ export function registerYapCommand(pi: ExtensionAPI): void {
 			}
 		}
 	});
+
+	pi.on("session_shutdown", () => {
+		stopPlayback();
+	});
+
+	if (!exitListenersRegistered) {
+		process.on("exit", stopPlayback);
+		process.on("SIGINT", stopPlayback);
+		process.on("SIGTERM", stopPlayback);
+		exitListenersRegistered = true;
+	}
 }
 
 /**

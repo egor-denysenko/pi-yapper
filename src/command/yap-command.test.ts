@@ -35,6 +35,7 @@ const mocks = vi.hoisted(() => {
 	}));
 
 	const playPcm = vi.fn(async () => {});
+	const stopPlayback = vi.fn();
 
 	const loadYapperConfig = vi.fn(() => ({
 		speakerId: 0,
@@ -52,6 +53,7 @@ const mocks = vi.hoisted(() => {
 		ttsEngineSpeak,
 		createTtsEngine,
 		playPcm,
+		stopPlayback,
 		loadYapperConfig,
 	};
 });
@@ -72,6 +74,7 @@ vi.mock("../audio/tts-engine.js", () => ({
 
 vi.mock("../audio/pcm-playback.js", () => ({
 	playPcm: mocks.playPcm,
+	stopPlayback: mocks.stopPlayback,
 }));
 
 vi.mock("../config/yapper-config.js", () => ({

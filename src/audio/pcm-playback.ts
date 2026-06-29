@@ -8,6 +8,18 @@
 import { spawn } from "node:child_process";
 import { Readable } from "node:stream";
 
+let activePlaybackProcess: ReturnType<typeof spawn> | null = null;
+
+/**
+ * Forcefully terminate any active audio playback.
+ */
+export function stopPlayback(): void {
+	if (activePlaybackProcess) {
+		activePlaybackProcess.kill();
+		activePlaybackProcess = null;
+	}
+}
+
 /**
  * Play raw PCM float32 samples through the system speaker using `aplay` (ALSA).
  *
@@ -37,6 +49,8 @@ export async function playPcm(samples: Float32Array, sampleRate: number, signal?
 			{ stdio: ["pipe", "ignore", "ignore"] },
 		);
 
+		activePlaybackProcess = proc;
+
 		const onAbort = () => {
 			proc.kill();
 		};
@@ -45,6 +59,9 @@ export async function playPcm(samples: Float32Array, sampleRate: number, signal?
 
 		proc.on("close", (code) => {
 			signal?.removeEventListener("abort", onAbort);
+			if (activePlaybackProcess === proc) {
+				activePlaybackProcess = null;
+			}
 			if (code === 0 || proc.killed) {
 				resolve();
 			} else {
@@ -54,6 +71,9 @@ export async function playPcm(samples: Float32Array, sampleRate: number, signal?
 
 		proc.on("error", (err) => {
 			signal?.removeEventListener("abort", onAbort);
+			if (activePlaybackProcess === proc) {
+				activePlaybackProcess = null;
+			}
 			reject(err);
 		});
 
