@@ -33,6 +33,7 @@ const mockSpawn = vi.fn();
 vi.mock("node:child_process", () => {
 	return {
 		spawn: (...args: unknown[]) => mockSpawn(...args),
+		spawnSync: () => ({ status: 0 }),
 	};
 });
 

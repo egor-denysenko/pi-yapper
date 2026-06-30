@@ -32,6 +32,7 @@
 		"src/audio/sherpa-onnx-tts.d.ts",
 		"src/audio/pcm-playback.ts",
 		"src/command/yap-command.ts",
+		"src/command/config-commands.ts",
 		"src/config/yapper-config.ts",
 		"src/config/config-io.ts",
 		"README.md",

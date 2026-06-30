@@ -209,6 +209,15 @@ export function removeModelInstall(): void {
  * @param signal Abort signal to cancel execution.
  * @returns The paths of the validated model files.
  */
+let activeInstallPromise: Promise<TtsModelPaths> | null = null;
+
+/**
+ * Ensure that the configured Kokoro model is downloaded and extracted.
+ *
+ * @param onProgress Callback to receive installation progress.
+ * @param signal Abort signal to cancel execution.
+ * @returns The paths of the validated model files.
+ */
 export async function ensureModelDownloaded(
 	onProgress: ProgressCallback,
 	signal?: AbortSignal,
@@ -217,6 +226,23 @@ export async function ensureModelDownloaded(
 		return getModelPaths();
 	}
 
+	if (activeInstallPromise) {
+		return activeInstallPromise;
+	}
+
+	activeInstallPromise = (async () => {
+		try {
+			const paths = await doModelInstall(onProgress, signal);
+			return paths;
+		} finally {
+			activeInstallPromise = null;
+		}
+	})();
+
+	return activeInstallPromise;
+}
+
+async function doModelInstall(onProgress: ProgressCallback, signal?: AbortSignal): Promise<TtsModelPaths> {
 	const modelType = getTtsModelType();
 	const modelDir = getModelDir(modelType);
 
@@ -228,47 +254,67 @@ export async function ensureModelDownloaded(
 	const msgDownloading = `Downloading Kokoro ${modelType} model…`;
 
 	try {
-		onProgress({ phase: "downloading", message: msgDownloading });
-		try {
-			let lastEmitMs = 0;
-			await downloadArchive(url, archivePath, signal, (stats) => {
-				const now = Date.now();
-				const isFinal = stats.totalBytes !== undefined && stats.bytesReceived >= stats.totalBytes;
-				if (!isFinal && now - lastEmitMs < PROGRESS_THROTTLE_MS) return;
-				lastEmitMs = now;
-				const percent =
-					stats.totalBytes && stats.totalBytes > 0
-						? Math.min(100, Math.floor((stats.bytesReceived / stats.totalBytes) * 100))
-						: undefined;
-				onProgress({
-					phase: "downloading",
-					message: msgDownloading,
-					percent,
-					bytesReceived: stats.bytesReceived,
-					totalBytes: stats.totalBytes,
-				});
-			});
-		} catch (err) {
-			throw new ModelInstallError("download", err);
+		let needsDownload = true;
+		if (existsSync(archivePath)) {
+			try {
+				onProgress({ phase: "verifying", message: "Verifying existing archive checksum…" });
+				const expectedChecksum = CHECKSUM_MAP[modelType];
+				if (expectedChecksum && process.env.NODE_ENV !== "test") {
+					const hash = await computeSha256(archivePath);
+					if (hash === expectedChecksum) {
+						needsDownload = false; // Archive is intact, skip download
+					}
+				} else {
+					needsDownload = false; // In test environment, skip download if file exists
+				}
+			} catch {
+				// Ignore errors and force re-download
+			}
 		}
 
-		onProgress({ phase: "verifying", message: "Verifying checksum…" });
-		try {
-			const expectedChecksum = CHECKSUM_MAP[modelType];
-			if (expectedChecksum && process.env.NODE_ENV !== "test") {
-				const hash = await computeSha256(archivePath);
-				if (hash !== expectedChecksum) {
-					throw new Error(`Checksum mismatch: expected ${expectedChecksum}, got ${hash}`);
-				}
+		if (needsDownload) {
+			onProgress({ phase: "downloading", message: msgDownloading });
+			try {
+				let lastEmitMs = 0;
+				await downloadArchive(url, archivePath, signal, (stats) => {
+					const now = Date.now();
+					const isFinal = stats.totalBytes !== undefined && stats.bytesReceived >= stats.totalBytes;
+					if (!isFinal && now - lastEmitMs < PROGRESS_THROTTLE_MS) return;
+					lastEmitMs = now;
+					const percent =
+						stats.totalBytes && stats.totalBytes > 0
+							? Math.min(100, Math.floor((stats.bytesReceived / stats.totalBytes) * 100))
+							: undefined;
+					onProgress({
+						phase: "downloading",
+						message: msgDownloading,
+						percent,
+						bytesReceived: stats.bytesReceived,
+						totalBytes: stats.totalBytes,
+					});
+				});
+			} catch (err) {
+				throw new ModelInstallError("download", err);
 			}
-		} catch (err) {
-			throw new ModelInstallError("verify", err);
+
+			onProgress({ phase: "verifying", message: "Verifying downloaded archive checksum…" });
+			try {
+				const expectedChecksum = CHECKSUM_MAP[modelType];
+				if (expectedChecksum && process.env.NODE_ENV !== "test") {
+					const hash = await computeSha256(archivePath);
+					if (hash !== expectedChecksum) {
+						throw new Error(`Checksum mismatch: expected ${expectedChecksum}, got ${hash}`);
+					}
+				}
+			} catch (err) {
+				throw new ModelInstallError("verify", err);
+			}
 		}
 
 		onProgress({ phase: "extracting", message: "Extracting model files…" });
 		try {
 			await extractArchive(archivePath, modelDir);
-			rmSync(archivePath, { force: true });
+			// We no longer remove the archive here, so it can be reused.
 		} catch (err) {
 			throw new ModelInstallError("extract", err);
 		}

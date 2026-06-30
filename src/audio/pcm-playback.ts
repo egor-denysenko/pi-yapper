@@ -5,10 +5,48 @@
  * @module pcm-playback
  */
 
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { Readable } from "node:stream";
 
 let activePlaybackProcess: ReturnType<typeof spawn> | null = null;
+
+function getPlayerCommand(): { cmd: string; args: (rate: number) => string[] } {
+	if (spawnSync("command", ["-v", "aplay"]).status === 0) {
+		return { cmd: "aplay", args: (rate) => ["-f", "S16_LE", "-r", String(rate), "-c", "1", "-t", "raw", "-q"] };
+	}
+	if (spawnSync("command", ["-v", "paplay"]).status === 0) {
+		return { cmd: "paplay", args: (rate) => ["--raw", "--channels=1", `--rate=${rate}`, "--format=s16le"] };
+	}
+	if (spawnSync("command", ["-v", "play"]).status === 0) {
+		return {
+			cmd: "play",
+			args: (rate) => ["-t", "raw", "-r", String(rate), "-e", "signed", "-b", "16", "-c", "1", "-"],
+		};
+	}
+	if (spawnSync("command", ["-v", "ffplay"]).status === 0) {
+		return {
+			cmd: "ffplay",
+			args: (rate) => [
+				"-f",
+				"s16le",
+				"-ar",
+				String(rate),
+				"-ac",
+				"1",
+				"-i",
+				"-",
+				"-nodisp",
+				"-autoexit",
+				"-loglevel",
+				"quiet",
+			],
+		};
+	}
+	// Fallback to aplay and hope for the best
+	return { cmd: "aplay", args: (rate) => ["-f", "S16_LE", "-r", String(rate), "-c", "1", "-t", "raw", "-q"] };
+}
+
+let playerCommandCache: { cmd: string; args: (rate: number) => string[] } | null = null;
 
 /**
  * Forcefully terminate any active audio playback.
@@ -21,7 +59,7 @@ export function stopPlayback(): void {
 }
 
 /**
- * Play raw PCM float32 samples through the system speaker using `aplay` (ALSA).
+ * Play raw PCM float32 samples through the system speaker using `aplay` (ALSA) or fallback players.
  *
  * @param samples Raw Float32 mono audio samples (values in range -1.0 to 1.0).
  * @param sampleRate The audio sample rate (e.g. 24000).
@@ -32,22 +70,14 @@ export async function playPcm(samples: Float32Array, sampleRate: number, signal?
 	const int16 = float32ToInt16(samples);
 	const buffer = Buffer.from(int16.buffer, int16.byteOffset, int16.byteLength);
 
+	if (!playerCommandCache) {
+		playerCommandCache = getPlayerCommand();
+	}
+	const cmd = playerCommandCache.cmd;
+	const args = playerCommandCache.args(sampleRate);
+
 	return new Promise<void>((resolve, reject) => {
-		const proc = spawn(
-			"aplay",
-			[
-				"-f",
-				"S16_LE", // signed 16-bit little-endian
-				"-r",
-				String(sampleRate),
-				"-c",
-				"1", // mono
-				"-t",
-				"raw", // raw PCM
-				"-q", // quiet
-			],
-			{ stdio: ["pipe", "ignore", "ignore"] },
-		);
+		const proc = spawn(cmd, args, { stdio: ["pipe", "ignore", "ignore"] });
 
 		activePlaybackProcess = proc;
 

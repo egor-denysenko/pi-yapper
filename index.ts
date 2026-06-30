@@ -1,12 +1,13 @@
 /**
  * pi-yapper — Pi extension.
- * Registers the `/yap` command for local, offline Text-to-Speech
+ * Registers the `/yap-test` command for local, offline Text-to-Speech
  * backed by sherpa-onnx Kokoro-82M.
  *
  * @module index
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { registerConfigCommands } from "./src/command/config-commands.js";
 import { registerYapCommand } from "./src/command/yap-command.js";
 
 /**
@@ -16,4 +17,5 @@ import { registerYapCommand } from "./src/command/yap-command.js";
  */
 export default function (pi: ExtensionAPI): void {
 	registerYapCommand(pi);
+	registerConfigCommands(pi);
 }

@@ -23,7 +23,7 @@ vi.mock("../config/yapper-config.js", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("../config/yapper-config.js")>();
 	return {
 		...actual,
-		loadYapperConfig: vi.fn(() => ({})),
+		loadYapperConfig: vi.fn(() => ({ modelsDir: "/tmp/pi-yapper-test-models" })),
 	};
 });
 
@@ -46,7 +46,7 @@ const mockedRmSync = vi.mocked(rmSync);
 const mockedLoadYapperConfig = vi.mocked(loadYapperConfig);
 
 beforeEach(() => {
-	mockedLoadYapperConfig.mockReturnValue({});
+	mockedLoadYapperConfig.mockReturnValue({ modelsDir: "/tmp/pi-yapper-test-models" });
 });
 
 describe("model-download", () => {

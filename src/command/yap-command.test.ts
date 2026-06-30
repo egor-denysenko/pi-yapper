@@ -102,7 +102,13 @@ import type {
 	SessionStartEvent,
 } from "@earendil-works/pi-coding-agent";
 import type { TtsModelPaths } from "../audio/model-download.js";
-import { YAP_COMMAND_NAME, registerYapCommand, splitIntoSentences } from "./yap-command.js";
+import {
+	YAP_COMMAND_NAME,
+	getMessageText,
+	registerYapCommand,
+	splitIntoSentences,
+	stripThinkingBlocks,
+} from "./yap-command.js";
 
 // Helper to capture registerCommand registration
 type Handler = (args: string, ctx: ExtensionCommandContext) => Promise<void>;
@@ -116,12 +122,16 @@ function captureHandler(): {
 	const registerCommand = vi.fn((_n: string, spec: { handler: Handler }) => {
 		handler = spec.handler;
 	});
-	const on = vi.fn();
-	registerYapCommand({ registerCommand, on } as unknown as ExtensionAPI);
+	const mockPi = {
+		registerCommand,
+		registerShortcut: vi.fn(),
+		on: vi.fn(),
+	} as unknown as ExtensionAPI;
+	registerYapCommand(mockPi);
 	if (!handler) {
 		throw new Error("Handler not registered");
 	}
-	return { handler, registerCommand, on };
+	return { handler, registerCommand, on: mockPi.on };
 }
 
 function makeCtx() {
@@ -263,6 +273,7 @@ describe("yap-command", () => {
 			expect(ttsEngineSpeak).toHaveBeenCalledWith("hello world");
 			expect(playPcm).toHaveBeenCalledWith(new Float32Array([0.1, -0.1]), 24000, undefined);
 			expect(ttsEngineRelease).toHaveBeenCalledOnce();
+			expect(setStatus).toHaveBeenCalledWith("yap", expect.stringContaining("Speaking…"));
 			expect(setStatus).toHaveBeenLastCalledWith("yap", undefined);
 		});
 
@@ -309,7 +320,10 @@ describe("yap-command", () => {
 
 			expect(ttsEngineSpeak).toHaveBeenCalledWith("Sentence one.");
 			expect(ttsEngineSpeak).toHaveBeenCalledWith("Sentence two.");
-			expect(ttsEngineSpeak).not.toHaveBeenCalledWith("Sentence three.");
+			// Sentence three is pre-buffered during Sentence two, so engine.speak IS called for it.
+			expect(ttsEngineSpeak).toHaveBeenCalledWith("Sentence three.");
+			// But playPcm should only be called twice.
+			expect(playPcm).toHaveBeenCalledTimes(2);
 		});
 	});
 
@@ -391,6 +405,34 @@ describe("yap-command", () => {
 			expect(result.length).toBeGreaterThan(1);
 			expect(result.some((s) => s.includes("a"))).toBe(true);
 			expect(result.some((s) => s.includes("b"))).toBe(true);
+		});
+	});
+
+	describe("getMessageText utility", () => {
+		it("handles string content", () => {
+			expect(getMessageText({ content: "hello world" })).toBe("hello world");
+		});
+
+		it("handles TextContent array content", () => {
+			expect(
+				getMessageText({
+					content: [{ type: "text", text: "hello" }, { type: "image" }, { type: "text", text: "world" }],
+				}),
+			).toBe("hello world");
+		});
+
+		it("returns empty string on unsupported content", () => {
+			expect(getMessageText({ content: [] })).toBe("");
+		});
+	});
+
+	describe("stripThinkingBlocks utility", () => {
+		it("removes thought blocks correctly", () => {
+			expect(stripThinkingBlocks("<thought>thinking...</thought>hello world")).toBe("hello world");
+		});
+
+		it("handles text without thought blocks", () => {
+			expect(stripThinkingBlocks("hello world")).toBe("hello world");
 		});
 	});
 });

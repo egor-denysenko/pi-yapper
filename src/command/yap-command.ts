@@ -1,5 +1,5 @@
 /**
- * yap-command — Registers and handles the `/yap` extension command.
+ * yap-command — Registers and handles the `/yap-test` extension command.
  *
  * Checks/downloads the Kokoro TTS model, instantiates the TTS engine,
  * synthesizes the input text, and plays the resulting audio.
@@ -7,7 +7,7 @@
  * @module yap-command
  */
 
-import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
 	ModelInstallError,
 	assertModelIntact,
@@ -18,9 +18,11 @@ import {
 } from "../audio/model-download.js";
 import { playPcm, stopPlayback } from "../audio/pcm-playback.js";
 import { type TtsEngine, createTtsEngine } from "../audio/tts-engine.js";
-import { loadYapperConfig } from "../config/yapper-config.js";
+import { type YapperConfig, loadYapperConfig } from "../config/yapper-config.js";
 
 export const YAP_COMMAND_NAME = "yap";
+
+let globalAbortController: AbortController | null = null;
 
 /**
  * Register the /yap command with Pi.
@@ -33,6 +35,17 @@ export function registerYapCommand(pi: ExtensionAPI): void {
 	pi.registerCommand(YAP_COMMAND_NAME, {
 		description: "Speak text aloud — local TTS, no cloud",
 		handler: (args: string, ctx: ExtensionCommandContext) => handleYapCommand(args, ctx),
+	});
+
+	pi.registerShortcut("ctrl+s", {
+		description: "Stop TTS speaking",
+		handler: () => {
+			if (globalAbortController) {
+				globalAbortController.abort();
+				globalAbortController = null;
+			}
+			stopPlayback();
+		},
 	});
 
 	pi.on("session_start", async (event, ctx) => {
@@ -72,6 +85,20 @@ export function registerYapCommand(pi: ExtensionAPI): void {
 		stopPlayback();
 	});
 
+	pi.on("message_end", async (event, ctx) => {
+		const config = loadYapperConfig();
+		if (!config.autoYap) return;
+		if (event.message.role !== "assistant") return;
+
+		const text = getMessageText(event.message);
+		if (!text) return;
+
+		const cleanText = stripThinkingBlocks(text);
+		if (!cleanText.trim()) return;
+
+		speakText(cleanText, ctx).catch(() => {});
+	});
+
 	if (!exitListenersRegistered) {
 		process.on("exit", stopPlayback);
 		process.on("SIGINT", stopPlayback);
@@ -81,7 +108,7 @@ export function registerYapCommand(pi: ExtensionAPI): void {
 }
 
 /**
- * Internal command handler for /yap.
+ * Internal command handler for `/yap`.
  *
  * @param text The text to speak.
  * @param ctx The command context from Pi.
@@ -92,7 +119,21 @@ async function handleYapCommand(text: string, ctx: ExtensionCommandContext): Pro
 		ctx.ui.notify("No text provided. Usage: /yap <text to speak>", "error");
 		return;
 	}
+	await speakText(textToSpeak, ctx);
+}
 
+/**
+ * Synthesize the text into speech and play it.
+ *
+ * @param text The text to speak.
+ * @param ctx The extension context.
+ * @param overrideConfig Optional configuration overrides.
+ */
+export async function speakText(
+	text: string,
+	ctx: ExtensionContext,
+	overrideConfig?: Partial<YapperConfig>,
+): Promise<void> {
 	// ── 1. Ensure model is downloaded ──────────────────────────────────────
 	if (!isModelDownloaded()) {
 		try {
@@ -119,13 +160,14 @@ async function handleYapCommand(text: string, ctx: ExtensionCommandContext): Pro
 	}
 
 	// ── 3. Create TTS engine ───────────────────────────────────────────────
-	const config = loadYapperConfig();
+	const config = { ...loadYapperConfig(), ...overrideConfig };
 	let engine: TtsEngine;
 	try {
 		engine = await createTtsEngine({
 			paths: getModelPaths(),
 			speakerId: config.speakerId,
 			speed: config.speed,
+			provider: config.provider,
 		});
 	} catch {
 		ctx.ui.notify("Failed to load TTS engine.", "error");
@@ -133,22 +175,61 @@ async function handleYapCommand(text: string, ctx: ExtensionCommandContext): Pro
 	}
 
 	// ── 4. Synthesize & play sentence-by-sentence ──────────────────────────
+	let stopSpinner: (() => void) | undefined;
+	globalAbortController = new AbortController();
 	try {
-		const sentences = splitIntoSentences(textToSpeak);
-		ctx.ui.setStatus(YAP_COMMAND_NAME, "Speaking…");
-		for (const sentence of sentences) {
-			if (ctx.signal?.aborted) {
+		const sentences = splitIntoSentences(text);
+		stopSpinner = createSpinner(ctx, "Speaking… (Ctrl+S to stop)");
+
+		let nextAudioPromise: Promise<{ samples: Float32Array; sampleRate: number }> | null = null;
+
+		for (let i = 0; i < sentences.length; i++) {
+			if (ctx.signal?.aborted || globalAbortController?.signal.aborted) {
 				break;
 			}
-			const audio = await engine.speak(sentence);
+
+			const sentence = sentences[i];
+			const audioPromise = nextAudioPromise || engine.speak(sentence);
+
+			// Pre-buffer the next sentence in the background
+			if (i + 1 < sentences.length) {
+				nextAudioPromise = engine.speak(sentences[i + 1]);
+			} else {
+				nextAudioPromise = null;
+			}
+
+			const audio = await audioPromise;
+
+			if (ctx.signal?.aborted || globalAbortController?.signal.aborted) {
+				break;
+			}
 			await playPcm(audio.samples, audio.sampleRate, ctx.signal);
 		}
 	} catch {
 		ctx.ui.notify("Audio playback failed. Check that an audio output device is available.", "error");
 	} finally {
+		globalAbortController = null;
 		engine.release();
-		ctx.ui.setStatus(YAP_COMMAND_NAME, undefined);
+		if (stopSpinner) {
+			stopSpinner();
+		} else {
+			ctx.ui.setStatus(YAP_COMMAND_NAME, undefined);
+		}
 	}
+}
+
+function createSpinner(ctx: ExtensionContext, text: string): () => void {
+	const frames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+	let i = 0;
+	ctx.ui.setStatus(YAP_COMMAND_NAME, `${frames[i]} ${text}`);
+	const interval = setInterval(() => {
+		i = (i + 1) % frames.length;
+		ctx.ui.setStatus(YAP_COMMAND_NAME, `${frames[i]} ${text}`);
+	}, 80);
+	return () => {
+		clearInterval(interval);
+		ctx.ui.setStatus(YAP_COMMAND_NAME, undefined);
+	};
 }
 
 /**
@@ -287,4 +368,33 @@ function splitByWords(text: string, maxLength: number): string[] {
 		chunks.push(currentChunk.trim());
 	}
 	return chunks;
+}
+
+/**
+ * Extract the raw text from an AgentMessage (which can be a string or a structured array).
+ *
+ * @param message The agent message.
+ * @returns The consolidated plain text.
+ */
+export function getMessageText(message: { content: string | { type: string; text?: string }[] }): string {
+	if (typeof message.content === "string") {
+		return message.content;
+	}
+	if (Array.isArray(message.content)) {
+		return message.content
+			.filter((c) => c.type === "text" && c.text)
+			.map((c) => c.text)
+			.join(" ");
+	}
+	return "";
+}
+
+/**
+ * Remove `<thought>` blocks from the text.
+ *
+ * @param text The input text.
+ * @returns The cleaned text.
+ */
+export function stripThinkingBlocks(text: string): string {
+	return text.replace(/<thought>[\s\S]*?<\/thought>/g, "");
 }

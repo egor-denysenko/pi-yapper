@@ -6,9 +6,66 @@
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const mockGenerate = vi.fn();
-const MockOfflineTts = vi.fn().mockImplementation(function (this: Record<string, unknown>) {
-	this.generate = mockGenerate;
+const { mockGenerate, MockOfflineTts, MockWorker } = vi.hoisted(() => {
+	const mockGenerate = vi.fn();
+	const MockOfflineTts = vi.fn().mockImplementation(function (this: Record<string, unknown>) {
+		this.generate = mockGenerate;
+	});
+
+	// biome-ignore lint/suspicious/noExplicitAny: mock
+	let workerConfig: any = null;
+	class MockWorker {
+		// biome-ignore lint/suspicious/noExplicitAny: mock
+		listeners: Record<string, any[]> = {};
+		// biome-ignore lint/suspicious/noExplicitAny: mock
+		on(evt: string, cb: any) {
+			this.listeners[evt] = this.listeners[evt] || [];
+			this.listeners[evt].push(cb);
+		}
+		// biome-ignore lint/suspicious/noExplicitAny: mock
+		emit(evt: string, ...args: any[]) {
+			for (const cb of this.listeners[evt] || []) cb(...args);
+		}
+
+		// biome-ignore lint/suspicious/noExplicitAny: mock
+		postMessage(msg: any) {
+			if (msg.type === "init") {
+				workerConfig = msg.config;
+				new MockOfflineTts({
+					model: {
+						kokoro: {
+							model: msg.config.paths.modelPath,
+							voices: msg.config.paths.voicesPath,
+							tokens: msg.config.paths.tokensPath,
+							dataDir: msg.config.paths.dataDirPath,
+						},
+						numThreads: msg.config.numThreads ?? 2,
+						provider: msg.config.provider ?? "cpu",
+					},
+				});
+				setTimeout(() => this.emit("message", { id: msg.id, type: "init_done" }), 0);
+			} else if (msg.type === "speak") {
+				mockGenerate({
+					text: msg.text,
+					sid: workerConfig?.speakerId ?? 0,
+					speed: workerConfig?.speed ?? 1.0,
+				});
+				setTimeout(() => {
+					this.emit("message", {
+						id: msg.id,
+						type: "speak_done",
+						samples: new Float32Array([0.1, -0.1]),
+						sampleRate: 24000,
+					});
+				}, 0);
+			} else if (msg.type === "release") {
+				setTimeout(() => this.emit("message", { id: msg.id, type: "release_done" }), 0);
+			}
+		}
+		terminate() {}
+	}
+
+	return { mockGenerate, MockOfflineTts, MockWorker };
 });
 
 // vi.mock calls must be ABOVE all imports in test files (vitest hoisting)
@@ -18,6 +75,12 @@ vi.mock("sherpa-onnx-node", () => {
 		OfflineTts: MockOfflineTts,
 	};
 });
+
+vi.mock("node:worker_threads", () => ({
+	Worker: MockWorker,
+	isMainThread: true,
+	parentPort: null,
+}));
 
 import { type TtsEngineConfig, createTtsEngine } from "./tts-engine.js";
 

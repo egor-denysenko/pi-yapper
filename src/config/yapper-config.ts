@@ -20,6 +20,10 @@ export interface YapperConfig {
 	readonly speed?: number;
 	/** Custom models storage directory. */
 	readonly modelsDir?: string;
+	/** Automatically speak agent responses. Default: false */
+	readonly autoYap?: boolean;
+	/** Execution provider (e.g. "cpu", "cuda", "vulkan"). Default: "cpu" */
+	readonly provider?: string;
 }
 
 /**
